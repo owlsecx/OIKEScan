@@ -1,0 +1,8 @@
+# compiled binary
+/OIKEScan
+
+# build output
+dist/
+build/
+*.test
+*.out
