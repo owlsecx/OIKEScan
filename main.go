@@ -19,7 +19,7 @@ const (
 	SUITE    = "Owl Network Suite"
 	TAGLINE  = "IKE / IPsec VPN Scanner & Analyzer"
 	SUBLINE  = "IKEv1/IKEv2 · transforms · aggressive mode · PSK risk · MITRE mapping"
-	VERSION  = "2.0"
+	VERSION  = "1.0"
 	CATEGORY = "ONet"
 	AUTHOR   = "khaled.s.haddad"
 	WEBSITE  = "owlsec.org"
