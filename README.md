@@ -4,16 +4,16 @@
 proposals · gateway fingerprint · aggressive mode · weak transforms · grade</p>
 
 <p align="center">
-  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000" alt="Platform Linux"/>
-  <img src="https://img.shields.io/badge/Category-ONet-0a0a0a?style=flat-square&labelColor=b30000" alt="Category ONet"/>
-  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000" alt="License GPL-3.0-only"/>
-  <img src="https://img.shields.io/badge/Go-1.22%2B-0a0a0a?style=flat-square&labelColor=b30000" alt="Go 1.22+"/>
-  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000" alt="OwlSec Toolkit"/>
-  <img src="https://img.shields.io/badge/Version-1.0-0a0a0a?style=flat-square&labelColor=b30000" alt="Version 1.0"/>
+  <img src="https://img.shields.io/badge/Platform-Linux-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Category-ONet-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/License-GPL--3.0--only-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Go-1.22%2B-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/OwlSec-Toolkit-0a0a0a?style=flat-square&labelColor=b30000"/>
+  <img src="https://img.shields.io/badge/Version-2.0.0-0a0a0a?style=flat-square&labelColor=b30000"/>
 </p>
 
 <p align="center">
-  <a href="https://github.com/owlsecx/OIKEScan/releases/tag/v1.0"><b>⬇️ Download v1.0</b></a> ·
+  <a href="https://github.com/owlsecx/OIKEScan/releases/tag/v2.0.0"><b>⬇️ Download v2.0.0</b></a> ·
   <a href="https://owlsec.org"><b>owlsec.org</b></a>
 </p>
 
@@ -43,11 +43,13 @@ IKE Aggressive Mode and weak transforms still show up on real gateways, and I wa
 ## ✨ Features
 
 - **IKE / IPsec proposal** parsing and gateway fingerprinting
-- Flags **Aggressive Mode** and **weak transforms**
+- Flags **Aggressive Mode** (in captured packets) and **weak transforms**
 - Offline decode of captured IKE blobs, plus an authorised live probe mode
-- Graded findings with ATT&CK tags; txt / md / json / csv / SARIF export
+- Graded findings with ATT&CK tags; txt / md / json / csv / SARIF / HTML export
 - Synthetic demo and self-test
 - Standard library only — one static binary
+- The probe reports only what the gateway really accepted, for IKEv1 Main Mode and IKEv2
+- HTML report and comparison with an earlier report
 
 ---
 
@@ -61,7 +63,7 @@ IKE Aggressive Mode and weak transforms still show up on real gateways, and I wa
 ## 📥 Install / Download
 
 **Prebuilt Linux x86-64 binary** — download `OIKEScan` from the
-[v1.0 release](https://github.com/owlsecx/OIKEScan/releases/tag/v1.0):
+[v2.0.0 release](https://github.com/owlsecx/OIKEScan/releases/tag/v2.0.0):
 
 ```bash
 chmod +x OIKEScan
@@ -87,14 +89,18 @@ go install github.com/owlsecx/OIKEScan@latest
 # synthetic walkthrough, nothing sent
 OIKEScan --demo
 
-# decode a captured IKE hex blob
-OIKEScan --hex 4a131c81deadbeef --format json
+# decode a captured IKE packet or bare vendor IDs
+OIKEScan --hex 4a131c81070358455c5728f20e95452f --format json
 
-# live Main Mode probe of an authorised gateway
+# which proposals does an authorised gateway accept?
 OIKEScan --target vpn.example.com --probe
 
 # SARIF out
 OIKEScan --demo --format sarif --output ike.sarif
+
+# what changed since monday
+OIKEScan --target vpn.example.com --probe --output monday.json
+OIKEScan --target vpn.example.com --probe --baseline monday.json
 ```
 
 Run `OIKEScan` with no flags for the interactive menu. `--help` lists every flag.
@@ -115,6 +121,9 @@ mitre.go     ATT&CK reference and tagging
 tui.go       interactive menu
 help.go      in-app help pages
 selftest.go  built-in self-tests
+ikeproto.go  IKEv1 / IKEv2 packets: building, reading and the live probe
+compare.go   HTML report and the comparison of two reports
+html.go      the page frame of the HTML report
 ```
 
 ---

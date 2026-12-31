@@ -11,7 +11,7 @@ import (
 
 var owlHelpAbout = []string{
 	"OIKEScan is an IKE / IPsec VPN scanner and analyzer for authorized assessments. " +
-		"It builds phase-1 proposals, fingerprints gateways, decodes vendor IDs and grades " +
+		"It asks a gateway which phase-1 proposals it accepts, reads captured packets, decodes vendor IDs and grades " +
 		"the crypto posture of a VPN endpoint.",
 	"",
 	"It flags IKEv1 Aggressive Mode (identity exposure + offline PSK cracking), weak " +
@@ -24,7 +24,7 @@ var owlHelpFlow = []string{
 	"Pick [2] Analyse synthetic fingerprint first to see a full graded report.",
 	"Use [1] / [5] to review the default proposal set and algorithm catalogues.",
 	"Use [3] Decode vendor IDs from hex on a captured IKE blob, [4] to view a packet.",
-	"Use [6] Export report to write txt/md/json/csv/sarif for the analysis.",
+	"Use [6] to export the last analysis of [2] or [3], [7] to compare two JSON reports.",
 	"Live probing is CLI-only: oikescan --target HOST --probe (authorized use).",
 	"Type the number and press Enter. [00] exits, [H] opens this help.",
 }
@@ -32,10 +32,11 @@ var owlHelpFlow = []string{
 var owlHelpMenu = []owlHelpItem{
 	{"1", "Show default proposal set — the phase-1 transforms this tool models."},
 	{"2", "Analyse synthetic fingerprint — full graded demo report + findings."},
-	{"3", "Decode vendor IDs from hex — paste a captured IKE vendor-ID blob."},
+	{"3", "Decode vendor IDs from hex — paste a captured IKE packet or bare vendor IDs."},
 	{"4", "Build IKE packet (hexdump) — inspect a synthesized Main Mode packet."},
 	{"5", "Show algorithm catalogues — IKE encryption algs and DH groups."},
-	{"6", "Export report — write the analysis as txt/md/json/csv/sarif."},
+	{"6", "Export the last analysis — txt/md/json/csv/sarif/html."},
+	{"7", "Compare two reports — new and resolved findings of two JSON reports."},
 	{"H", "This help & usage screen (two pages)."},
 	{"00", "Exit."},
 }
@@ -46,6 +47,7 @@ var owlHelpTips = []owlHelpItem{
 	{"*", "DES/3DES and MD5/SHA1 are deprecated; prefer AES-GCM and SHA2."},
 	{"*", "Vendor IDs leak product/version (Cisco Unity, NAT-T, DPD) — useful for fingerprinting."},
 	{"*", "--probe sends real packets to UDP/500 — only against targets you are authorized to test."},
+	{"*", "The probe sends Main Mode and IKE_SA_INIT only, so Aggressive Mode is judged from captured packets (--hex)."},
 	{"*", "--demo needs no network; --selftest validates the analysis engine offline."},
 }
 

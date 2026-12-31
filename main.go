@@ -19,22 +19,24 @@ const (
 	SUITE    = "Owl Network Suite"
 	TAGLINE  = "IKE / IPsec VPN Scanner & Analyzer"
 	SUBLINE  = "IKEv1/IKEv2 · transforms · aggressive mode · PSK risk · MITRE mapping"
-	VERSION  = "1.0"
+	VERSION  = "2.0.0"
 	CATEGORY = "ONet"
 	AUTHOR   = "khaled.s.haddad"
 	WEBSITE  = "owlsec.org"
 )
 
 var (
-	fTarget  = flag.String("target", "", "VPN gateway host[:500]")
-	fProbe   = flag.Bool("probe", false, "send live IKE probes (authorised use)")
-	fHex     = flag.String("hex", "", "parse a captured IKE hex blob for vendor IDs")
-	fFormat  = flag.String("format", "txt", "report format")
-	fOutput  = flag.String("output", "", "write to FILE")
-	fNoColor = flag.Bool("no-color", false, "disable colour")
-	fDemo    = flag.Bool("demo", false, "run demonstration")
-	fSelf    = flag.Bool("selftest", false, "run built-in self-tests and exit")
-	fVersion = flag.Bool("version", false, "print version")
+	fTarget   = flag.String("target", "", "VPN gateway host[:500]")
+	fProbe    = flag.Bool("probe", false, "send live IKE probes (authorised use)")
+	fHex      = flag.String("hex", "", "parse a captured IKE hex blob for vendor IDs")
+	fFormat   = flag.String("format", "", "report format")
+	fOutput   = flag.String("output", "", "write to FILE")
+	fBaseline = flag.String("baseline", "", "compare with an earlier JSON report")
+	fCompare  = flag.String("compare", "", "OLD.json,NEW.json: compare two reports")
+	fNoColor  = flag.Bool("no-color", false, "disable colour")
+	fDemo     = flag.Bool("demo", false, "run demonstration")
+	fSelf     = flag.Bool("selftest", false, "run built-in self-tests and exit")
+	fVersion  = flag.Bool("version", false, "print version")
 )
 
 func usage() {
@@ -42,17 +44,19 @@ func usage() {
 	fmt.Println("  " + col("USAGE", CY+B) + "  oikescan [flags]          (no flags -> interactive TUI)")
 	fmt.Println()
 	fmt.Println("  " + col("DESCRIPTION", CY+B))
-	fmt.Println("    IKE/IPsec VPN scanner & analyzer: build phase-1 proposals, fingerprint")
-	fmt.Println("    gateways, detect Aggressive Mode, enumerate weak transforms (DES/3DES/MD5/")
-	fmt.Println("    MODP-1024), decode vendor IDs and grade crypto posture. Offline by default;")
-	fmt.Println("    live UDP/500 probing only with --probe on authorized targets.")
+	fmt.Println("    IKE/IPsec VPN scanner & analyzer: find out which proposals a")
+	fmt.Println("    gateway accepts (weak: DES/3DES/MD5/SHA1/MODP-1024), whether it speaks")
+	fmt.Println("    IKEv1 and IKEv2, decode captured packets and vendor IDs, grade the crypto.")
+	fmt.Println("    Packets go to UDP/500 only with --probe, on authorized targets.")
 	fmt.Println()
 	fmt.Println("  " + col("FLAGS", CY+B))
-	helpRow("--target HOST", "VPN gateway host[:500] to analyze / probe")
-	helpRow("--probe", "send live IKE Main Mode probes (AUTHORIZED use only)")
-	helpRow("--hex BLOB", "parse a captured IKE hex blob for vendor IDs")
-	helpRow("--format FMT", "report format: txt|md|json|csv|sarif")
+	helpRow("--target HOST", "VPN gateway host[:500], needs --probe")
+	helpRow("--probe", "ask it: IKEv1 Main Mode and IKEv2 (AUTHORIZED use only)")
+	helpRow("--hex BLOB", "read a captured IKE packet, or bare vendor IDs")
+	helpRow("--format FMT", "txt|md|json|csv|sarif|html (default: ending of --output)")
 	helpRow("--output FILE", "write report to FILE instead of stdout")
+	helpRow("--baseline FILE", "show what changed since an earlier JSON report")
+	helpRow("--compare A,B", "compare two JSON reports")
 	helpRow("--demo", "run a self-contained synthetic demonstration")
 	helpRow("--selftest", "run built-in self-tests and exit")
 	helpRow("--no-color", "disable ANSI colors")
@@ -62,9 +66,13 @@ func usage() {
 	fmt.Println("  " + col("EXAMPLES", CY+B))
 	fmt.Println("    oikescan                                    # interactive TUI")
 	fmt.Println("    oikescan --demo                             # synthetic walkthrough")
-	fmt.Println("    oikescan --hex 4a131c81... --format json    # decode a captured blob")
-	fmt.Println("    oikescan --target vpn.example.com --probe   # live Main Mode probe")
+	fmt.Println("    oikescan --hex 4a131c81... --format json    # decode vendor IDs")
+	fmt.Println("    oikescan --target vpn.example.com --probe   # what does it accept?")
+	fmt.Println("    oikescan --target vpn.example.com --probe --baseline monday.json")
 	fmt.Println("    oikescan --demo --format sarif --output ike.sarif")
+	fmt.Println()
+	fmt.Println("  " + col("EXIT CODES", CY+B))
+	fmt.Println("    0 done, 1 no answer or unreadable input, 2 wrong usage, 3 new high finding in a comparison")
 	fmt.Println()
 	fmt.Println("  " + col("ATT&CK", CY+B) + "  T1600 Weaken Encryption · T1557 AiTM · T1133 External Remote Services")
 	line(64)
@@ -89,6 +97,15 @@ func main() {
 	if *fNoColor {
 		noColor = true
 	}
+	if f, err := chooseFormat(*fFormat, *fOutput); err != nil {
+		errMsg(err.Error())
+		os.Exit(2)
+	} else {
+		*fFormat = f
+	}
+	if *fCompare != "" {
+		os.Exit(compareFiles(*fCompare, *fFormat, *fOutput))
+	}
 	if *fVersion {
 		fmt.Printf("%s %s (%s)\n", APPNAME, VERSION, CATEGORY)
 		return
@@ -100,7 +117,7 @@ func main() {
 		runDemo()
 		return
 	}
-	if *fTarget != "" || *fHex != "" {
+	if *fTarget != "" || *fHex != "" || *fProbe {
 		runCLI()
 		return
 	}
@@ -108,6 +125,9 @@ func main() {
 }
 
 func emitReport(fs []Finding, target string) {
+	if *fBaseline != "" {
+		os.Exit(compareWith(*fBaseline, buildReport(target, fs), *fFormat, *fOutput))
+	}
 	if err := writeOutput(*fOutput, renderReport(*fFormat, buildReport(target, fs))); err != nil {
 		errMsg(err.Error())
 		os.Exit(1)
@@ -116,29 +136,38 @@ func emitReport(fs []Finding, target string) {
 
 func runCLI() {
 	if *fHex != "" {
-		vids := parseVendorIDsFromHex(*fHex)
-		fp := VPNFingerprint{Target: "hex", VendorIDs: vids, Proposals: defaultProposals[:1]}
-		emitReport(analyseFingerprint(fp), "hex")
-		return
-	}
-	if *fProbe {
-		fp, err := liveProbe(*fTarget, 3*time.Second)
+		fp, err := readHex(*fHex)
 		if err != nil {
 			errMsg(err.Error())
 			os.Exit(1)
 		}
-		fp.Proposals = defaultProposals
-		emitReport(analyseFingerprint(fp), *fTarget)
+		emitReport(analyseFingerprint(fp), "hex ("+fp.Banner+")")
 		return
 	}
-	fp := demoFingerprint()
-	fp.Target = *fTarget
+	if *fTarget == "" {
+		errMsg("--probe needs --target HOST")
+		os.Exit(2)
+	}
+	if !*fProbe {
+		errMsg("nothing measured: add --probe (only for gateways you may test), or give a captured packet with --hex")
+		os.Exit(2)
+	}
+	fp, err := liveProbe(*fTarget, 2*time.Second)
+	if err != nil {
+		errMsg(err.Error())
+		os.Exit(1)
+	}
 	emitReport(analyseFingerprint(fp), *fTarget)
 }
 
 func runDemo() {
 	banner()
 	okMsg("OIKEScan demonstration (synthetic VPN fingerprint)")
+	if *fOutput != "" {
+		emitReport(analyseFingerprint(demoFingerprint()), "synthetic demo")
+		okMsg("wrote " + *fOutput)
+		return
+	}
 	fp := demoFingerprint()
 	info("target: " + fp.Target)
 	kv("IKEv1", boolStr(fp.IKEv1))

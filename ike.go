@@ -4,9 +4,7 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"net"
 	"strings"
-	"time"
 )
 
 // ============================================================================
@@ -16,8 +14,8 @@ import (
 
 var ikeExchangeTypes = map[int]string{
 	1: "Base", 2: "Identity Protection (Main Mode)", 3: "Authentication Only",
-	4: "Aggressive", 5: "Informational", 32: "IKE_SA_INIT", 33: "IKE_AUTH",
-	34: "CREATE_CHILD_SA", 35: "INFORMATIONAL(v2)",
+	4: "Aggressive", 5: "Informational", 34: "IKE_SA_INIT", 35: "IKE_AUTH",
+	36: "CREATE_CHILD_SA", 37: "INFORMATIONAL(v2)",
 }
 
 var ikeEncryptionAlgs = map[int]string{
@@ -44,7 +42,7 @@ var ikeAuthMethods = map[int]string{
 }
 
 func ikeEncWeak(id int) bool {
-	return id == 1 || id == 5 || id <= 4
+	return id >= 1 && id <= 5
 }
 
 func ikeDHWeak(id int) bool {
@@ -80,6 +78,9 @@ type VPNFingerprint struct {
 	Banner         string
 	NATTraversal   bool
 	Fragmentation  bool
+	TestedV1       bool // an answer to IKEv1 was waited for
+	TestedV2       bool
+	Offered        bool // the proposals come from a captured packet, not from a choice
 	Score          float64
 	Grade          string
 }
@@ -96,6 +97,10 @@ var defaultProposals = []IKEProposal{
 
 func analyseFingerprint(fp VPNFingerprint) []Finding {
 	var fs []Finding
+	verb := "The gateway accepts "
+	if fp.Offered {
+		verb = "The captured packet holds "
+	}
 	if fp.AggressiveMode {
 		fs = append(fs, Finding{ID: "IKE-AGGR", Title: "Aggressive Mode enabled", Severity: SevHigh,
 			Score: sevWeight(SevHigh), Category: "ike", Subject: fp.Target,
@@ -107,21 +112,21 @@ func analyseFingerprint(fp VPNFingerprint) []Finding {
 		if ikeEncWeak(p.Enc) {
 			fs = append(fs, Finding{ID: "IKE-ENC", Title: "Weak encryption: " + ikeEncryptionAlgs[p.Enc], Severity: SevHigh,
 				Score: sevWeight(SevHigh), Category: "crypto", Subject: fp.Target,
-				Description: "Phase-1 proposal offers a weak/deprecated cipher.",
+				Description: verb + "a weak or deprecated cipher.",
 				Evidence:    proposalString(p), ATTCK: []string{"T1600"},
 				Remediation: "Disable DES/3DES/RC5; require AES-GCM or ChaCha20."})
 		}
 		if ikeDHWeak(p.DH) {
 			fs = append(fs, Finding{ID: "IKE-DH", Title: "Weak DH group: " + ikeDHGroups[p.DH], Severity: SevHigh,
 				Score: sevWeight(SevHigh), Category: "crypto", Subject: fp.Target,
-				Description: "Diffie-Hellman group is below 2048-bit equivalent.",
+				Description: verb + "a Diffie-Hellman group below 2048 bits.",
 				Evidence:    ikeDHGroups[p.DH], ATTCK: []string{"T1600"},
 				Remediation: "Require MODP-2048+ or elliptic-curve groups (19/20/31)."})
 		}
 		if ikeHashWeak(p.Hash) {
 			fs = append(fs, Finding{ID: "IKE-HASH", Title: "Weak hash: " + ikeHashAlgs[p.Hash], Severity: SevMedium,
 				Score: sevWeight(SevMedium), Category: "crypto", Subject: fp.Target,
-				Description: "Integrity/PRF uses MD5 or SHA1.",
+				Description: verb + "MD5 or SHA1 for integrity and PRF.",
 				Evidence:    ikeHashAlgs[p.Hash], Remediation: "Require SHA2-256 or better."})
 		}
 		if p.Auth == 1 && fp.AggressiveMode {
@@ -136,48 +141,64 @@ func analyseFingerprint(fp VPNFingerprint) []Finding {
 			Score: sevWeight(SevInfo), Category: "fingerprint", Subject: fp.Target,
 			Description: "Vendor ID payload observed.", Evidence: v})
 	}
-	if !fp.IKEv2 && fp.IKEv1 {
+	if !fp.IKEv2 && fp.IKEv1 && fp.TestedV2 {
 		fs = append(fs, Finding{ID: "IKE-V1ONLY", Title: "IKEv1 only (no IKEv2)", Severity: SevLow,
 			Score: sevWeight(SevLow), Category: "protocol", Subject: fp.Target,
 			Description: "Gateway speaks only IKEv1; prefer IKEv2 for modern crypto and EAP.",
 			Remediation: "Enable IKEv2 alongside or instead of IKEv1."})
 	}
+	// the same weakness in several proposals is one finding
+	once := map[string]bool{}
+	kept := fs[:0]
+	for _, f := range fs {
+		if !once[f.ID+f.Title] {
+			once[f.ID+f.Title] = true
+			kept = append(kept, f)
+		}
+	}
+	fs = kept
+	if len(fp.Proposals) > 0 {
+		var list []string
+		for _, p := range fp.Proposals {
+			if s := proposalString(p); !once[s] {
+				once[s] = true
+				list = append(list, s)
+			}
+		}
+		what := "Accepted proposals"
+		if fp.Offered {
+			what = "Proposals in the packet"
+		}
+		fs = append(fs, Finding{ID: "IKE-PROP", Title: what, Severity: SevInfo, Score: sevWeight(SevInfo), Category: "crypto",
+			Subject: fp.Target, Description: strings.Join(list, "; ")})
+	}
 	fp.Score = aggressivenessScore(fp)
 	fp.Grade = riskGrade(fp.Score)
+	if fp.Offered && len(fp.Proposals) == 0 && !fp.AggressiveMode {
+		return fs // vendor IDs alone say nothing about the crypto
+	}
 	fs = append(fs, Finding{ID: "IKE-GRADE", Title: "VPN crypto posture " + fp.Grade, Severity: SevInfo,
 		Score: 100 - fp.Score, Category: "scoring", Subject: fp.Target,
-		Description: fmt.Sprintf("risk=%.0f/100 ikev1=%v ikev2=%v aggr=%v", fp.Score, fp.IKEv1, fp.IKEv2, fp.AggressiveMode)})
+		Description: fmt.Sprintf("risk=%.0f/100 ikev1=%v ikev2=%v aggr=%s", fp.Score, fp.IKEv1, fp.IKEv2, aggrText(fp))})
 	return fs
+}
+
+// aggrText: the probe sends Main Mode only, so it cannot say anything about
+// Aggressive Mode; a captured packet can.
+func aggrText(fp VPNFingerprint) string {
+	if (fp.TestedV1 || fp.TestedV2) && !fp.AggressiveMode {
+		return "not tested"
+	}
+	return fmt.Sprint(fp.AggressiveMode)
 }
 
 func demoFingerprint() VPNFingerprint {
 	return VPNFingerprint{
-		Target: "203.0.113.50:500", IKEv1: true, IKEv2: false, AggressiveMode: true,
-		VendorIDs: []string{"12f5f28c457168a4927d2d5682502d36", "4485152d18b6bbcd0be8a87030741e07"},
+		Target: "203.0.113.50:500", IKEv1: true, IKEv2: false, AggressiveMode: true, TestedV1: true, TestedV2: true,
+		VendorIDs: []string{"12f5f28c457168a9702d9fe274cc0100", "afcad71368a1f1c96b8696fc77570100"},
 		Proposals: defaultProposals[:5], Banner: "Cisco VPN Concentrator",
 		NATTraversal: true, Fragmentation: false,
 	}
-}
-
-func buildIKEPacket(exchange int, proposals []IKEProposal) []byte {
-	// Minimal IKEv1 header + SA payload skeleton for offline inspection / demo
-	buf := make([]byte, 28)
-	// initiator SPI
-	for i := 0; i < 8; i++ {
-		buf[i] = byte(0xA0 + i)
-	}
-	buf[16] = 0x01 // next payload SA
-	buf[17] = 0x10 // version 1.0
-	buf[18] = byte(exchange)
-	buf[19] = 0x00 // flags
-	binary.BigEndian.PutUint32(buf[24:28], uint32(28+len(proposals)*16))
-	for i, p := range proposals {
-		tr := []byte{0x03, 0x00, 0x00, 0x10, byte(p.Enc), byte(p.Hash), byte(p.Auth), byte(p.DH),
-			0, 0, 0, 0, byte(p.Life >> 24), byte(p.Life >> 16), byte(p.Life >> 8), byte(p.Life)}
-		_ = i
-		buf = append(buf, tr...)
-	}
-	return buf
 }
 
 func parseVendorIDsFromHex(hexstr string) []string {
@@ -192,37 +213,12 @@ func parseVendorIDsFromHex(hexstr string) []string {
 	return out
 }
 
-func liveProbe(target string, timeout time.Duration) (VPNFingerprint, error) {
-	fp := VPNFingerprint{Target: target}
-	host := target
-	if !strings.Contains(host, ":") {
-		host = host + ":500"
-	}
-	conn, err := net.DialTimeout("udp", host, timeout)
-	if err != nil {
-		return fp, err
-	}
-	defer conn.Close()
-	pkt := buildIKEPacket(2, defaultProposals[:2]) // Main Mode
-	conn.SetDeadline(time.Now().Add(timeout))
-	if _, err := conn.Write(pkt); err != nil {
-		return fp, err
-	}
-	resp := make([]byte, 1500)
-	n, err := conn.Read(resp)
-	if err != nil {
-		return fp, err
-	}
-	fp.IKEv1 = n > 28
-	fp.Banner = fmt.Sprintf("udp-response %d bytes", n)
-	if n > 18 && resp[18] == 4 {
-		fp.AggressiveMode = true
-	}
-	return fp, nil
-}
-
 func proposalString(p IKEProposal) string {
-	return fmt.Sprintf("enc=%s hash=%s dh=%s auth=%s", ikeEncryptionAlgs[p.Enc], ikeHashAlgs[p.Hash], ikeDHGroups[p.DH], ikeAuthMethods[p.Auth])
+	s := fmt.Sprintf("enc=%s hash=%s dh=%s", encName(p.Enc), hashName(p.Hash), dhName(p.DH))
+	if p.Auth != 0 { // IKEv2 does not negotiate it
+		s += " auth=" + authMethodName(p.Auth)
+	}
+	return s
 }
 
 func countWeakProposals(ps []IKEProposal) int {
@@ -243,7 +239,7 @@ func aggressivenessScore(fp VPNFingerprint) float64 {
 	if fp.IKEv1 {
 		s += 10
 	}
-	if !fp.IKEv2 {
+	if !fp.IKEv2 && fp.TestedV2 {
 		s += 10
 	}
 	s += float64(countWeakProposals(fp.Proposals)) * 8
@@ -254,8 +250,12 @@ func vendorIDName(vid string) string {
 	known := map[string]string{
 		"4a131c81070358455c5728f20e95452f": "RFC 3947 NAT-T",
 		"90cb80913ebb696e086381b5ec427b1f": "draft-ietf-ipsec-nat-t-ike-02",
-		"4485152d18b6bbcd0be8a87030741e07": "Dead Peer Detection",
-		"12f5f28c457168a4927d2d5682502d36": "Cisco Unity",
+		"4485152d18b6bbcd0be8a8469579ddcc": "draft-ietf-ipsec-nat-t-ike-00",
+		"7d9419a65310ca6f2c179d9215529d56": "draft-ietf-ipsec-nat-t-ike-03",
+		"afcad71368a1f1c96b8696fc77570100": "Dead Peer Detection",
+		"12f5f28c457168a9702d9fe274cc0100": "Cisco Unity",
+		"09002689dfd6b712":                 "XAUTH",
+		"882fe56d6fd20dbc2251613b2ebe5beb": "strongSwan",
 		"4048b7d56ebce88525e7de7f00d6c2d3": "IKE Fragmentation",
 	}
 	if n, ok := known[strings.ToLower(vid)]; ok {
@@ -354,7 +354,7 @@ func parseProposalSpec(spec string) ([]IKEProposal, error) {
 }
 
 func fingerprintFromProposals(target string, ps []IKEProposal, aggr bool) VPNFingerprint {
-	return VPNFingerprint{Target: target, IKEv1: true, IKEv2: !aggr, AggressiveMode: aggr, Proposals: ps}
+	return VPNFingerprint{Target: target, IKEv1: true, IKEv2: !aggr, AggressiveMode: aggr, TestedV1: true, TestedV2: true, Proposals: ps}
 }
 
 func cryptoScore(ps []IKEProposal) float64 {

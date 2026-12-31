@@ -187,13 +187,21 @@ func buildReport(target string, fs []Finding) Report {
 		}
 		return fs[i].Score > fs[j].Score
 	})
+	sum := summarize(fs)
+	graded := false
+	for _, f := range fs {
+		graded = graded || f.ID == "IKE-GRADE"
+	}
+	if !graded {
+		sum.Grade = "n/a"
+	}
 	return Report{
 		Tool:      APPNAME,
 		Tagline:   TAGLINE,
 		Target:    target,
 		Generated: time.Now().Format(time.RFC3339),
 		Findings:  fs,
-		Summary:   summarize(fs),
+		Summary:   sum,
 	}
 }
 
@@ -400,6 +408,8 @@ func renderReport(format string, r Report) string {
 		return exportCSV(r)
 	case "sarif":
 		return exportSARIF(r)
+	case "html":
+		return exportHTML(r)
 	default:
 		return exportTXT(r)
 	}
